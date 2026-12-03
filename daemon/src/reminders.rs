@@ -24,6 +24,10 @@ use crate::config;
 /// Cada cuánto tiempo activo avisa cada tipo, por omisión, al prenderlo.
 const DEFAULT_BREAK_MINUTES: u64 = 50;
 const DEFAULT_HYDRATION_MINUTES: u64 = 30;
+/// Descanso visual: la regla 20-20-20 (cada 20 minutos, mirar 20 segundos algo a
+/// 20 pies); de ahí el intervalo por omisión.
+const DEFAULT_EYE_REST_MINUTES: u64 = 20;
+const DEFAULT_POSTURE_MINUTES: u64 = 30;
 
 /// La franja por omisión: todo el día, sin restricción.
 const DEFAULT_WINDOW: Window = Window {
@@ -76,6 +80,16 @@ pub fn hydration_reminders_from_json(content: &str) -> ReminderConfig {
     reminders_from_json(content, "hydration_reminders", DEFAULT_HYDRATION_MINUTES)
 }
 
+/// Configuración de los recordatorios de descanso visual (sección `eye_rest_reminders`).
+pub fn eye_rest_reminders_from_json(content: &str) -> ReminderConfig {
+    reminders_from_json(content, "eye_rest_reminders", DEFAULT_EYE_REST_MINUTES)
+}
+
+/// Configuración de los recordatorios de postura (sección `posture_reminders`).
+pub fn posture_reminders_from_json(content: &str) -> ReminderConfig {
+    reminders_from_json(content, "posture_reminders", DEFAULT_POSTURE_MINUTES)
+}
+
 /// Lee `vasak.conf` y lo parsea con `parse`; si el archivo no se puede leer,
 /// devuelve el recordatorio apagado con su intervalo por omisión.
 fn read_reminders(parse: impl Fn(&str) -> ReminderConfig, default_minutes: u64) -> ReminderConfig {
@@ -96,6 +110,16 @@ pub fn read_break_reminders() -> ReminderConfig {
 /// Configuración de los recordatorios de hidratación, leída de `vasak.conf`.
 pub fn read_hydration_reminders() -> ReminderConfig {
     read_reminders(hydration_reminders_from_json, DEFAULT_HYDRATION_MINUTES)
+}
+
+/// Configuración de los recordatorios de descanso visual, leída de `vasak.conf`.
+pub fn read_eye_rest_reminders() -> ReminderConfig {
+    read_reminders(eye_rest_reminders_from_json, DEFAULT_EYE_REST_MINUTES)
+}
+
+/// Configuración de los recordatorios de postura, leída de `vasak.conf`.
+pub fn read_posture_reminders() -> ReminderConfig {
+    read_reminders(posture_reminders_from_json, DEFAULT_POSTURE_MINUTES)
 }
 
 /// Una franja horaria `[from_hour, to_hour)` en horas locales (0–24). Fuera de
@@ -231,6 +255,26 @@ pub fn hydration_notification() -> Notification {
     }
 }
 
+/// El aviso de descanso visual (regla 20-20-20). Ícono de ojo del tema
+/// (freedesktop `eye`); si el tema no lo trae, el aviso se muestra sin ícono.
+pub fn eye_rest_notification() -> Notification {
+    Notification {
+        icon: "eye",
+        summary: "Descansá la vista",
+        body: "Mirá durante 20 segundos algo lejano para relajar los ojos.",
+    }
+}
+
+/// El aviso de postura. Ícono genérico de persona del tema (freedesktop
+/// `user-info`); si el tema no lo trae, el aviso se muestra sin ícono.
+pub fn posture_notification() -> Notification {
+    Notification {
+        icon: "user-info",
+        summary: "Corregí la postura",
+        body: "Enderezá la espalda y relajá los hombros frente a la pantalla.",
+    }
+}
+
 /// Manda un aviso por `org.freedesktop.Notifications`. Si no hay un servicio de
 /// notificaciones, se registra y se sigue: un aviso que no se pudo mostrar no
 /// tiene que voltear el demonio. Lo comparten los recordatorios y las metas
@@ -281,6 +325,16 @@ pub async fn notify_break(connection: &zbus::Connection) {
 /// sigue.
 pub async fn notify_hydration(connection: &zbus::Connection) {
     notify(connection, hydration_notification()).await
+}
+
+/// Manda el aviso de descanso visual, igual que [`notify_break`].
+pub async fn notify_eye_rest(connection: &zbus::Connection) {
+    notify(connection, eye_rest_notification()).await
+}
+
+/// Manda el aviso de postura, igual que [`notify_break`].
+pub async fn notify_posture(connection: &zbus::Connection) {
+    notify(connection, posture_notification()).await
 }
 
 #[cfg(test)]
@@ -480,6 +534,146 @@ mod tests {
         assert_eq!(con("45"), 45 * MIN);
         assert_eq!(con(r#""mucho""#), 30 * MIN);
         assert_eq!(con("0"), Duration::ZERO);
+    }
+
+    /// Los dos recordatorios nuevos tienen la misma forma: se prueban juntos.
+    type Nuevo = (&'static str, fn(&str) -> ReminderConfig, u64);
+    const NUEVOS: [Nuevo; 2] = [
+        ("eye_rest_reminders", eye_rest_reminders_from_json, 20),
+        ("posture_reminders", posture_reminders_from_json, 30),
+    ];
+
+    #[test]
+    fn el_descanso_visual_y_la_postura_quedan_apagados_sin_seccion_o_con_enabled_inválido() {
+        for (section, parse, _) in NUEVOS {
+            for content in [
+                "{}".to_string(),
+                "no es json".to_string(),
+                format!(r#"{{"{section}":{{}}}}"#),
+                format!(r#"{{"{section}":{{"enabled":"true"}}}}"#),
+                // La sección de otro recordatorio no los prende.
+                r#"{"break_reminders":{"enabled":true},"hydration_reminders":{"enabled":true}}"#
+                    .to_string(),
+            ] {
+                assert!(!parse(&content).enabled, "{section}: {content}");
+            }
+            let on = parse(&format!(r#"{{"{section}":{{"enabled":true}}}}"#));
+            assert!(on.enabled, "{section}");
+        }
+    }
+
+    #[test]
+    fn el_intervalo_por_omisión_es_20_min_de_vista_y_30_de_postura() {
+        for (section, parse, default) in NUEVOS {
+            assert_eq!(
+                parse("{}").every,
+                Duration::from_secs(default * 60),
+                "{section}"
+            );
+            let con = |m: &str| parse(&format!(r#"{{"{section}":{{"every_minutes":{m}}}}}"#)).every;
+            assert_eq!(con("45"), 45 * MIN, "{section}");
+            assert_eq!(
+                con(r#""mucho""#),
+                Duration::from_secs(default * 60),
+                "{section}"
+            );
+            assert_eq!(con("0"), Duration::ZERO, "{section}");
+        }
+    }
+
+    #[test]
+    fn el_descanso_visual_y_la_postura_avisan_al_intervalo_con_la_persona_activa() {
+        for (section, parse, default) in NUEVOS {
+            let on = parse(&format!(r#"{{"{section}":{{"enabled":true}}}}"#));
+            let mut r = BreakReminder::default();
+            for _ in 1..default {
+                assert!(!r.due(&on, true, MIN), "{section}: avisó antes de tiempo");
+            }
+            assert!(r.due(&on, true, MIN), "{section}: no avisó al intervalo");
+            assert!(!r.due(&on, true, MIN), "{section}: no reinició la cuenta");
+        }
+    }
+
+    #[test]
+    fn el_descanso_visual_y_la_postura_no_avisan_ni_acumulan_con_la_persona_inactiva() {
+        for (section, parse, default) in NUEVOS {
+            let on = parse(&format!(r#"{{"{section}":{{"enabled":true}}}}"#));
+            let mut r = BreakReminder::default();
+            for _ in 0..(default * 3) {
+                assert!(!r.due(&on, false, MIN), "{section}");
+            }
+            // Lo inactivo no sumó: sigue faltando el intervalo entero.
+            for _ in 1..default {
+                assert!(!r.due(&on, true, MIN), "{section}");
+            }
+            assert!(r.due(&on, true, MIN), "{section}");
+        }
+    }
+
+    #[test]
+    fn el_descanso_visual_y_la_postura_apagados_no_avisan_nunca() {
+        for (section, parse, default) in NUEVOS {
+            let off = parse(&format!(r#"{{"{section}":{{"enabled":false}}}}"#));
+            let mut r = BreakReminder::default();
+            for _ in 0..(default * 3) {
+                assert!(!r.due(&off, true, MIN), "{section}");
+            }
+        }
+    }
+
+    #[test]
+    fn el_aviso_de_descanso_visual_y_el_de_postura_tienen_su_texto_y_su_icono() {
+        let vista = eye_rest_notification();
+        assert_eq!(vista.icon, "eye");
+        assert_eq!(vista.summary, "Descansá la vista");
+        let postura = posture_notification();
+        assert_eq!(postura.icon, "user-info");
+        assert_eq!(postura.summary, "Corregí la postura");
+        // Cuatro avisos distintos: ninguno se confunde con otro.
+        let summaries = [
+            break_notification().summary,
+            hydration_notification().summary,
+            vista.summary,
+            postura.summary,
+        ];
+        for (i, a) in summaries.iter().enumerate() {
+            for b in &summaries[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn el_descanso_visual_y_la_postura_se_leen_de_la_ruta_de_vasak_conf() {
+        use crate::store::tests::TempDir;
+        let _env = crate::config::CONFIG_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let temp = TempDir::new("recordatorios-nuevos");
+        let file = temp.0.join("vasak.conf");
+        std::fs::write(
+            &file,
+            r#"{"eye_rest_reminders":{"enabled":true,"every_minutes":25},
+                "posture_reminders":{"enabled":true,"every_minutes":40}}"#,
+        )
+        .expect("se escribe la configuración");
+
+        std::env::set_var("VASAK_CONFIG_PATH", &file);
+        let vista = read_eye_rest_reminders();
+        let postura = read_posture_reminders();
+        std::env::set_var("VASAK_CONFIG_PATH", temp.0.join("no-existe.conf"));
+        let vista_ausente = read_eye_rest_reminders();
+        let postura_ausente = read_posture_reminders();
+        std::env::remove_var("VASAK_CONFIG_PATH");
+
+        assert!(vista.enabled);
+        assert_eq!(vista.every, 25 * MIN);
+        assert!(postura.enabled);
+        assert_eq!(postura.every, 40 * MIN);
+        assert!(!vista_ausente.enabled);
+        assert_eq!(vista_ausente.every, 20 * MIN);
+        assert!(!postura_ausente.enabled);
+        assert_eq!(postura_ausente.every, 30 * MIN);
     }
 
     fn franja(from_hour: u32, to_hour: u32) -> Window {

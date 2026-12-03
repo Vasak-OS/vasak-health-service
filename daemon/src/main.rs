@@ -110,6 +110,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     reminder_tick.tick().await;
     let mut breaks = reminders::BreakReminder::default();
     let mut hydration = reminders::BreakReminder::default();
+    let mut eye_rest = reminders::BreakReminder::default();
+    let mut posture = reminders::BreakReminder::default();
 
     // Las metas de tiempo por app o categoría (vasak-health-service#4 → #13): se
     // evalúan en la misma vuelta que los recordatorios. El tracker recuerda qué
@@ -157,10 +159,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     reminders::notify_hydration(&connection).await;
                 }
 
+                let eye_rest_config = reminders::read_eye_rest_reminders();
+                let eye_rest_fires =
+                    eye_rest.due(&eye_rest_config, active, REMINDER_STEP) && in_window;
+                if eye_rest_fires {
+                    reminders::notify_eye_rest(&connection).await;
+                }
+
+                let posture_config = reminders::read_posture_reminders();
+                let posture_fires =
+                    posture.due(&posture_config, active, REMINDER_STEP) && in_window;
+                if posture_fires {
+                    reminders::notify_posture(&connection).await;
+                }
+
                 // La capa se relee por tick —barato, como los configs de arriba—
                 // para que un toggle desde Configuración haga efecto sin reiniciar.
                 let gamification_on = config::read_gamification_enabled();
-                for kind in reminder_events(gamification_on, break_fires, hydration_fires) {
+                for kind in reminder_events(
+                    gamification_on,
+                    break_fires,
+                    hydration_fires,
+                    eye_rest_fires,
+                    posture_fires,
+                ) {
                     emit_gamification(gamification.as_ref(), kind).await;
                 }
 
@@ -227,7 +249,13 @@ fn import_legacy_if_empty(store: &Store) {
 /// activa», no «la persona confirmó que tomó agua / hizo la pausa» —confirmar
 /// necesitaría feedback de la UI, que hoy no existe—. El servicio decide los
 /// puntos de cada `kind`; el emisor sólo manda el `kind`.
-fn reminder_events(enabled: bool, break_fires: bool, hydration_fires: bool) -> Vec<&'static str> {
+fn reminder_events(
+    enabled: bool,
+    break_fires: bool,
+    hydration_fires: bool,
+    eye_rest_fires: bool,
+    posture_fires: bool,
+) -> Vec<&'static str> {
     if !enabled {
         return Vec::new();
     }
@@ -237,6 +265,12 @@ fn reminder_events(enabled: bool, break_fires: bool, hydration_fires: bool) -> V
     }
     if hydration_fires {
         kinds.push("hydration");
+    }
+    if eye_rest_fires {
+        kinds.push("eye-rest");
+    }
+    if posture_fires {
+        kinds.push("posture");
     }
     kinds
 }
@@ -258,29 +292,55 @@ mod tests {
 
     #[test]
     fn un_recordatorio_de_pausa_emite_break() {
-        assert_eq!(reminder_events(true, true, false), ["break"]);
+        assert_eq!(reminder_events(true, true, false, false, false), ["break"]);
     }
 
     #[test]
     fn un_recordatorio_de_hidratación_emite_hydration() {
-        assert_eq!(reminder_events(true, false, true), ["hydration"]);
+        assert_eq!(
+            reminder_events(true, false, true, false, false),
+            ["hydration"]
+        );
     }
 
     #[test]
     fn si_avisan_los_dos_emite_break_antes_que_hydration() {
-        assert_eq!(reminder_events(true, true, true), ["break", "hydration"]);
+        assert_eq!(
+            reminder_events(true, true, true, false, false),
+            ["break", "hydration"]
+        );
+    }
+
+    #[test]
+    fn un_descanso_visual_emite_eye_rest_y_una_postura_emite_posture() {
+        assert_eq!(
+            reminder_events(true, false, false, true, false),
+            ["eye-rest"]
+        );
+        assert_eq!(
+            reminder_events(true, false, false, false, true),
+            ["posture"]
+        );
+    }
+
+    #[test]
+    fn si_avisan_los_cuatro_emite_en_orden_pausa_agua_vista_postura() {
+        assert_eq!(
+            reminder_events(true, true, true, true, true),
+            ["break", "hydration", "eye-rest", "posture"]
+        );
     }
 
     #[test]
     fn sin_avisos_no_emite_nada() {
-        assert!(reminder_events(true, false, false).is_empty());
+        assert!(reminder_events(true, false, false, false, false).is_empty());
     }
 
     #[test]
     fn con_la_capa_apagada_no_emite_nada_aunque_avisen() {
-        assert!(reminder_events(false, true, true).is_empty());
-        assert!(reminder_events(false, true, false).is_empty());
-        assert!(reminder_events(false, false, true).is_empty());
+        assert!(reminder_events(false, true, true, true, true).is_empty());
+        assert!(reminder_events(false, true, false, false, false).is_empty());
+        assert!(reminder_events(false, false, true, false, false).is_empty());
     }
 
     #[tokio::test]
