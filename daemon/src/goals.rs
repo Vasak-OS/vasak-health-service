@@ -72,13 +72,25 @@ impl Goal {
 /// destino válido (`app` o `category` no vacíos) o sin un umbral válido
 /// (`limit_minutes` o `target_minutes` entero positivo) se descarta en silencio.
 /// Sin la sección, o con un archivo ilegible, no hay metas.
+///
+/// Dos metas con el mismo destino y dirección comparten [`Goal::key`], que es como
+/// se las sigue y como se resuelve el aviso: una segunda con la misma clave
+/// mostraría el umbral de la primera y silenciaría a una de las dos todo el día.
+/// Por eso se queda la primera de cada clave y se descartan las demás.
 pub fn goals_from_json(content: &str) -> Vec<Goal> {
-    serde_json::from_str::<serde_json::Value>(content)
+    let Some(array) = serde_json::from_str::<serde_json::Value>(content)
         .ok()
         .and_then(|cfg| cfg.get("goals").cloned())
         .and_then(|goals| goals.as_array().cloned())
-        .map(|array| array.iter().filter_map(parse_goal).collect())
-        .unwrap_or_default()
+    else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    array
+        .iter()
+        .filter_map(parse_goal)
+        .filter(|goal| seen.insert(goal.key()))
+        .collect()
 }
 
 /// Una meta a partir de un elemento del arreglo. `app` gana sobre `category` y
@@ -186,6 +198,15 @@ impl GoalTracker {
             }
         }
         fired_now
+    }
+
+    /// Marca como ya-avisadas las metas que hoy ya cruzaron su umbral, sin
+    /// devolver ninguna. Es para el arranque del demonio: el acumulado del día ya
+    /// está guardado, así que sin sembrar el estado un reinicio volvería a avisar
+    /// (y a emitir el evento de gamificación) cada meta ya cumplida hoy. Una meta
+    /// todavía por debajo del umbral queda sin marcar y avisa cuando lo cruce.
+    pub fn prime(&mut self, today: NaiveDate, evals: &[GoalEval]) {
+        self.due(today, evals);
     }
 }
 
@@ -543,5 +564,69 @@ mod tests {
     fn el_evento_de_gamificacion_distingue_tope_de_objetivo() {
         assert_eq!(event_kind(&app_goal("a", Kind::Target, 1)), "goal-met");
         assert_eq!(event_kind(&app_goal("a", Kind::Limit, 1)), "limit-exceeded");
+    }
+
+    // ── Claves duplicadas y reinicio ─────────────────────────────────────────
+
+    #[test]
+    fn dos_metas_con_el_mismo_destino_y_direccion_dejan_solo_la_primera() {
+        let json = r#"{"goals":[
+            {"app":"steam","limit_minutes":120},
+            {"app":"steam","limit_minutes":60}
+        ]}"#;
+        assert_eq!(
+            goals_from_json(json),
+            vec![app_goal("steam", Kind::Limit, 120)]
+        );
+    }
+
+    #[test]
+    fn el_mismo_destino_con_otra_direccion_no_se_descarta() {
+        let json = r#"{"goals":[
+            {"app":"steam","limit_minutes":120},
+            {"app":"steam","target_minutes":30}
+        ]}"#;
+        assert_eq!(
+            goals_from_json(json),
+            vec![
+                app_goal("steam", Kind::Limit, 120),
+                app_goal("steam", Kind::Target, 30)
+            ]
+        );
+    }
+
+    #[test]
+    fn tras_sembrar_un_reinicio_no_vuelve_a_avisar_la_meta_cumplida() {
+        let mut t = GoalTracker::default();
+        let e = [eval("a", 40 * MIN, 30 * MIN)];
+        t.prime(day(3), &e);
+        assert!(t.due(day(3), &e).is_empty());
+    }
+
+    #[test]
+    fn sembrar_no_marca_la_meta_que_todavia_esta_bajo_el_umbral() {
+        let mut t = GoalTracker::default();
+        t.prime(day(3), &[eval("a", 10 * MIN, 30 * MIN)]);
+        assert_eq!(t.due(day(3), &[eval("a", 30 * MIN, 30 * MIN)]), vec!["a"]);
+    }
+
+    #[test]
+    fn sembrar_solo_marca_las_metas_ya_cumplidas() {
+        let mut t = GoalTracker::default();
+        let umbral = 30 * MIN;
+        t.prime(
+            day(3),
+            &[eval("hecha", umbral, umbral), eval("falta", 0, umbral)],
+        );
+        let ahora = [eval("hecha", umbral, umbral), eval("falta", umbral, umbral)];
+        assert_eq!(t.due(day(3), &ahora), vec!["falta"]);
+    }
+
+    #[test]
+    fn la_meta_sembrada_se_rearma_al_cambiar_el_dia() {
+        let mut t = GoalTracker::default();
+        let e = [eval("a", 40 * MIN, 30 * MIN)];
+        t.prime(day(3), &e);
+        assert_eq!(t.due(day(4), &e), vec!["a"]);
     }
 }
