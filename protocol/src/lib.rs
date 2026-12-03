@@ -113,6 +113,10 @@ pub trait Health {
     /// Los días de `from` a `to` (`AAAA-MM-DD`, los dos incluidos).
     fn screen_time(&self, from: &str, to: &str) -> zbus::Result<ScreenTimeReport>;
 
+    /// Exporta los días de `from` a `to` a `format` (`csv` o `json`) y devuelve
+    /// el contenido, para que Configuración lo guarde donde la persona elija.
+    fn export_screen_time(&self, from: &str, to: &str, format: &str) -> zbus::Result<String>;
+
     /// Borra todo el historial.
     fn clear_screen_time(&self) -> zbus::Result<()>;
 

@@ -20,6 +20,7 @@
 
 mod category;
 mod config;
+mod export;
 mod recorder;
 mod reminders;
 mod service;
