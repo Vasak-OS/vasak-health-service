@@ -116,6 +116,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // metas ya avisaron hoy para no repetir, y se rearma al cambiar el día.
     let mut goal_tracker = goals::GoalTracker::default();
 
+    // Al arrancar se siembra el estado con las metas que hoy ya están cumplidas:
+    // el acumulado del día ya está guardado, así que sin esto un reinicio volvería
+    // a notificar (y a emitir) cada meta ya alcanzada. No avisa en este paso.
+    if recorder.is_enabled() {
+        let goal_list = goals::read_goals();
+        if !goal_list.is_empty() {
+            let today = chrono::Local::now().date_naive();
+            let evals = goals::evaluate(&goal_list, &recorder.report(today, today));
+            goal_tracker.prime(today, &evals);
+        }
+    }
+
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut sigint = signal(SignalKind::interrupt())?;
 
