@@ -21,6 +21,7 @@
 mod category;
 mod config;
 mod export;
+mod goals;
 mod recorder;
 mod reminders;
 mod service;
@@ -110,6 +111,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut breaks = reminders::BreakReminder::default();
     let mut hydration = reminders::BreakReminder::default();
 
+    // Las metas de tiempo por app o categoría (vasak-health-service#4 → #13): se
+    // evalúan en la misma vuelta que los recordatorios. El tracker recuerda qué
+    // metas ya avisaron hoy para no repetir, y se rearma al cambiar el día.
+    let mut goal_tracker = goals::GoalTracker::default();
+
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut sigint = signal(SignalKind::interrupt())?;
 
@@ -144,6 +150,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let gamification_on = config::read_gamification_enabled();
                 for kind in reminder_events(gamification_on, break_fires, hydration_fires) {
                     emit_gamification(gamification.as_ref(), kind).await;
+                }
+
+                // Las metas de tiempo (vasak-health-service#13): sólo con el
+                // registro prendido, porque apagado no se cuenta nada. Se relee la
+                // config por tick, como los recordatorios; se arma el informe de
+                // hoy una sola vez y se evalúa cada meta contra lo acumulado.
+                if recorder.is_enabled() {
+                    let today = chrono::Local::now().date_naive();
+                    let goal_list = goals::read_goals();
+                    if !goal_list.is_empty() {
+                        let report = recorder.report(today, today);
+                        let evals = goals::evaluate(&goal_list, &report);
+                        for key in goal_tracker.due(today, &evals) {
+                            let Some(goal) = goal_list.iter().find(|g| g.key() == key) else {
+                                continue;
+                            };
+                            let (icon, summary, body) = goals::goal_notification(goal);
+                            reminders::send_notification(&connection, &icon, &summary, &body).await;
+                            if gamification_on {
+                                emit_gamification(gamification.as_ref(), goals::event_kind(goal))
+                                    .await;
+                            }
+                        }
+                    }
                 }
             }
             _ = sigterm.recv() => break,

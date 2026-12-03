@@ -232,9 +232,15 @@ pub fn hydration_notification() -> Notification {
 }
 
 /// Manda un aviso por `org.freedesktop.Notifications`. Si no hay un servicio de
-/// notificaciones, se registra y se sigue: un recordatorio que no se pudo mostrar
-/// no tiene que voltear el demonio.
-async fn notify(connection: &zbus::Connection, n: Notification) {
+/// notificaciones, se registra y se sigue: un aviso que no se pudo mostrar no
+/// tiene que voltear el demonio. Lo comparten los recordatorios y las metas
+/// (vasak-health-service#13), que arman su texto por su cuenta.
+pub(crate) async fn send_notification(
+    connection: &zbus::Connection,
+    icon: &str,
+    summary: &str,
+    body: &str,
+) {
     // Notify(app_name, replaces_id, app_icon, summary, body, actions, hints,
     // expire_timeout): sin acciones ni pistas, y expiración en -1 que la decide
     // el servicio. Se llama el método crudo para no armar un proxy de un solo uso.
@@ -248,9 +254,9 @@ async fn notify(connection: &zbus::Connection, n: Notification) {
             &(
                 "VasakOS",
                 0u32,
-                n.icon,
-                n.summary,
-                n.body,
+                icon,
+                summary,
+                body,
                 Vec::<&str>::new(),
                 hints,
                 -1i32,
@@ -258,8 +264,12 @@ async fn notify(connection: &zbus::Connection, n: Notification) {
         )
         .await;
     if let Err(error) = aviso {
-        tracing::warn!("no se pudo mostrar el recordatorio: {error}");
+        tracing::warn!("no se pudo mostrar el aviso: {error}");
     }
+}
+
+async fn notify(connection: &zbus::Connection, n: Notification) {
+    send_notification(connection, n.icon, n.summary, n.body).await;
 }
 
 pub async fn notify_break(connection: &zbus::Connection) {
