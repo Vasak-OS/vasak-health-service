@@ -33,15 +33,27 @@ pub fn to_json(report: &ScreenTimeReport) -> Result<String, serde_json::Error> {
     serde_json::to_string_pretty(report)
 }
 
-/// Escapa un campo CSV (RFC 4180): un `app_id` o una categoría pueden traer una
-/// coma, una comilla o un salto de línea, y sin escaparlos la fila se corre de
-/// columna. Si trae alguno, se encierra en comillas y se duplican las comillas
-/// de adentro.
+/// Escapa un campo CSV (RFC 4180) y neutraliza la inyección de fórmulas.
+///
+/// Un `app_id` o una categoría pueden traer una coma, una comilla o un salto de
+/// línea, y sin escaparlos la fila se corre de columna: si trae alguno, se
+/// encierra en comillas y se duplican las comillas de adentro.
+///
+/// Y una planilla **evalúa** como fórmula un campo que empieza con `=`, `+`, `-`,
+/// `@`, tabulador o retorno de carro —aunque esté entre comillas—. El `app_id` lo
+/// controla la aplicación enfocada, así que un valor como `=1+1` se volvería una
+/// fórmula al abrir el CSV. Se le antepone un apóstrofo para que la planilla lo
+/// trate como texto (CWE-1236, lista de prefijos de OWASP).
 fn csv_field(value: &str) -> String {
+    let value = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    };
     if value.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
-        value.to_string()
+        value
     }
 }
 
@@ -130,6 +142,28 @@ mod tests {
             apps: vec![app("a\nb", "", 1)],
         }]);
         assert!(to_csv(&multi).contains("2026-03-16,\"a\nb\",,1\n"));
+    }
+
+    #[test]
+    fn el_csv_neutraliza_un_campo_que_una_planilla_evaluaria_como_formula() {
+        let row_of = |app_id: &str, category: &str| {
+            let r = report(vec![DayUsage {
+                date: "2026-03-16".into(),
+                apps: vec![app(app_id, category, 5)],
+            }]);
+            to_csv(&r).lines().nth(1).unwrap().to_string()
+        };
+        assert_eq!(row_of("=1+1", ""), "2026-03-16,'=1+1,,5");
+        assert_eq!(row_of("+1", ""), "2026-03-16,'+1,,5");
+        assert_eq!(row_of("x", "-cmd"), "2026-03-16,x,'-cmd,5");
+        assert_eq!(row_of("@SUM(A1)", ""), "2026-03-16,'@SUM(A1),,5");
+        // el apóstrofo va primero y después el entrecomillado RFC 4180
+        assert_eq!(row_of("=a,b", ""), "2026-03-16,\"'=a,b\",,5");
+        // tab y CR también disparan fórmulas; el CR además fuerza el entrecomillado
+        assert_eq!(row_of("\t=1+1", ""), "2026-03-16,'\t=1+1,,5");
+        assert_eq!(row_of("\r=1+1", ""), "2026-03-16,\"'\r=1+1\",,5");
+        // un nombre normal no cambia
+        assert_eq!(row_of("firefox", "Network"), "2026-03-16,firefox,Network,5");
     }
 
     #[test]
