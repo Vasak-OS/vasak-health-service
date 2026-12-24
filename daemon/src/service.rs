@@ -42,6 +42,15 @@ impl HealthService {
         self.recorder.on_idle_monitor_lost();
     }
 
+    /// Prende o apaga la inhibición de los recordatorios (no molestar, una
+    /// aplicación a pantalla completa o el modo juego). Lo empuja el escritorio,
+    /// que combina los tres estados en uno: con inhibición no se muestra ningún
+    /// aviso de pausa, hidratación, descanso visual ni postura, aunque el tiempo
+    /// se siga contando (vasak-health-service#4).
+    fn set_inhibited(&self, inhibited: bool) {
+        self.recorder.set_inhibited(inhibited);
+    }
+
     /// Guarda todo lo contado: antes de cerrar la sesión o apagar.
     fn flush(&self) {
         self.recorder.save_everything();
@@ -128,5 +137,15 @@ mod tests {
             .export_screen_time("2026-01-01", "2026-12-31", "csv")
             .unwrap_err();
         assert!(matches!(err, FdoError::InvalidArgs(_)));
+    }
+
+    #[test]
+    fn set_inhibited_prende_y_apaga_la_inhibicion_del_registro() {
+        let service = service();
+        assert!(!service.recorder.is_inhibited());
+        service.set_inhibited(true);
+        assert!(service.recorder.is_inhibited());
+        service.set_inhibited(false);
+        assert!(!service.recorder.is_inhibited());
     }
 }
