@@ -108,10 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // La primera vuelta de un `interval` de tokio es inmediata: se descarta para
     // no sumar un minuto que no pasó.
     reminder_tick.tick().await;
-    let mut breaks = reminders::BreakReminder::default();
-    let mut hydration = reminders::BreakReminder::default();
-    let mut eye_rest = reminders::BreakReminder::default();
-    let mut posture = reminders::BreakReminder::default();
+    let mut reminder_state = reminders::Reminders::default();
 
     // Las metas de tiempo por app o categoría (vasak-health-service#4 → #13): se
     // evalúan en la misma vuelta que los recordatorios. El tracker recuerda qué
@@ -138,54 +135,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ = saver.tick() => recorder.save_finalized(),
             _ = reminder_tick.tick() => {
                 // La hora local, la franja y la inhibición gobiernan los cuatro
-                // tipos por igual. Se consulta `due()` siempre (acumula y
-                // reinicia el contador aunque estemos fuera de la franja o
-                // inhibidos) y recién después se filtra con `should_fire`: un
-                // aviso que cae fuera de hora, o bajo no molestar / pantalla
-                // completa / modo juego, se descarta, no se corre.
+                // tipos por igual. La decisión entera —acumular el tiempo activo
+                // y decidir cuáles avisan, descartando los que caen fuera de la
+                // franja o bajo no molestar / pantalla completa / modo juego—
+                // vive en `Reminders::tick`, para poder probarla sin el reloj ni
+                // el D-Bus; acá sólo queda leer el estado y mandar los avisos.
                 let hour = chrono::Local::now().hour();
                 let window = reminders::read_reminder_window();
                 let in_window = reminders::within_window(hour, &window);
                 let active = recorder.is_active();
                 let inhibited = recorder.is_inhibited();
-
-                let break_config = reminders::read_break_reminders();
-                let break_fires = reminders::should_fire(
-                    breaks.due(&break_config, active, REMINDER_STEP),
+                let fired = reminder_state.tick(
+                    &reminders::Configs::read(),
+                    active,
                     in_window,
                     inhibited,
+                    REMINDER_STEP,
                 );
-                if break_fires {
+                if fired.break_ {
                     reminders::notify_break(&connection).await;
                 }
-
-                let hydration_config = reminders::read_hydration_reminders();
-                let hydration_fires = reminders::should_fire(
-                    hydration.due(&hydration_config, active, REMINDER_STEP),
-                    in_window,
-                    inhibited,
-                );
-                if hydration_fires {
+                if fired.hydration {
                     reminders::notify_hydration(&connection).await;
                 }
-
-                let eye_rest_config = reminders::read_eye_rest_reminders();
-                let eye_rest_fires = reminders::should_fire(
-                    eye_rest.due(&eye_rest_config, active, REMINDER_STEP),
-                    in_window,
-                    inhibited,
-                );
-                if eye_rest_fires {
+                if fired.eye_rest {
                     reminders::notify_eye_rest(&connection).await;
                 }
-
-                let posture_config = reminders::read_posture_reminders();
-                let posture_fires = reminders::should_fire(
-                    posture.due(&posture_config, active, REMINDER_STEP),
-                    in_window,
-                    inhibited,
-                );
-                if posture_fires {
+                if fired.posture {
                     reminders::notify_posture(&connection).await;
                 }
 
@@ -194,10 +170,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let gamification_on = config::read_gamification_enabled();
                 for kind in reminder_events(
                     gamification_on,
-                    break_fires,
-                    hydration_fires,
-                    eye_rest_fires,
-                    posture_fires,
+                    fired.break_,
+                    fired.hydration,
+                    fired.eye_rest,
+                    fired.posture,
                 ) {
                     emit_gamification(gamification.as_ref(), kind).await;
                 }

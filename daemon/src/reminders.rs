@@ -240,6 +240,70 @@ impl BreakReminder {
     }
 }
 
+/// La configuración de los cuatro recordatorios en una vuelta, leída de
+/// `vasak.conf`. Se relee cada vuelta —barato una vez por minuto— para que un
+/// cambio desde Configuración haga efecto sin reiniciar.
+pub struct Configs {
+    pub break_: ReminderConfig,
+    pub hydration: ReminderConfig,
+    pub eye_rest: ReminderConfig,
+    pub posture: ReminderConfig,
+}
+
+impl Configs {
+    /// Relee las cuatro secciones de `vasak.conf`.
+    pub fn read() -> Self {
+        Self {
+            break_: read_break_reminders(),
+            hydration: read_hydration_reminders(),
+            eye_rest: read_eye_rest_reminders(),
+            posture: read_posture_reminders(),
+        }
+    }
+}
+
+/// Qué recordatorios avisan en una vuelta.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Fired {
+    pub break_: bool,
+    pub hydration: bool,
+    pub eye_rest: bool,
+    pub posture: bool,
+}
+
+/// Los cuatro recordatorios con su acumulado de tiempo activo.
+#[derive(Default)]
+pub struct Reminders {
+    break_: BreakReminder,
+    hydration: BreakReminder,
+    eye_rest: BreakReminder,
+    posture: BreakReminder,
+}
+
+impl Reminders {
+    /// Una vuelta del temporizador: suma `step` de tiempo activo a los cuatro
+    /// tipos y dice cuáles avisan. Un aviso se muestra sólo si llegó a su
+    /// intervalo, cae en la franja (`in_window`) y no hay inhibición (no
+    /// molestar / pantalla completa / modo juego). Toda la decisión del bucle
+    /// vive acá para poder probarla sin reloj, temporizador ni D-Bus.
+    pub fn tick(
+        &mut self,
+        configs: &Configs,
+        active: bool,
+        in_window: bool,
+        inhibited: bool,
+        step: Duration,
+    ) -> Fired {
+        let gate = |fired: bool| should_fire(fired, in_window, inhibited);
+        Fired {
+            break_: gate(self.break_.due(&configs.break_, active, step)),
+            hydration: gate(self.hydration.due(&configs.hydration, active, step)),
+            eye_rest: gate(self.eye_rest.due(&configs.eye_rest, active, step)),
+            posture: gate(self.posture.due(&configs.posture, active, step)),
+        }
+    }
+}
+
 /// Manda el aviso de pausa por `org.freedesktop.Notifications`. Si no hay un
 /// servicio de notificaciones, se registra y se sigue: un recordatorio que no se
 /// pudo mostrar no tiene que voltear el demonio.
@@ -774,5 +838,174 @@ mod tests {
                 assert!(!should_fire(false, in_window, inhibited));
             }
         }
+    }
+
+    fn cfg(minutes: u32) -> ReminderConfig {
+        ReminderConfig {
+            enabled: true,
+            every: minutes * MIN,
+        }
+    }
+
+    /// Los cuatro prendidos con intervalos distintos: 10, 20, 30 y 40 minutos.
+    fn four_configs() -> Configs {
+        Configs {
+            break_: cfg(10),
+            hydration: cfg(20),
+            eye_rest: cfg(30),
+            posture: cfg(40),
+        }
+    }
+
+    #[test]
+    fn cada_tipo_avisa_al_alcanzar_su_intervalo_y_reinicia() {
+        let configs = four_configs();
+        let mut reminders = Reminders::default();
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            seen.push(reminders.tick(&configs, true, true, false, 10 * MIN));
+        }
+        let at = |n: usize| seen[n - 1];
+        // Un paso de 10 min: avisa la pausa a los 10, la hidratación a los 20...
+        assert_eq!(
+            at(1),
+            Fired {
+                break_: true,
+                ..Fired::default()
+            }
+        );
+        assert_eq!(
+            at(2),
+            Fired {
+                break_: true,
+                hydration: true,
+                ..Fired::default()
+            }
+        );
+        assert_eq!(
+            at(3),
+            Fired {
+                break_: true,
+                eye_rest: true,
+                ..Fired::default()
+            }
+        );
+        // ...y a los 40 min avisan pausa, hidratación y postura a la vez, cada
+        // una reiniciada por su cuenta (el descanso visual no se reinició).
+        assert_eq!(
+            at(4),
+            Fired {
+                break_: true,
+                hydration: true,
+                eye_rest: false,
+                posture: true
+            }
+        );
+        // Reinició: a los 50 min sólo vuelve a tocar la pausa.
+        assert_eq!(
+            at(5),
+            Fired {
+                break_: true,
+                ..Fired::default()
+            }
+        );
+    }
+
+    #[test]
+    fn inhibido_no_avisa_ninguno_aunque_toque_y_este_en_franja() {
+        let configs = four_configs();
+        let mut reminders = Reminders::default();
+        // 40 min de una: alcanza el intervalo de los cuatro.
+        let fired = reminders.tick(&configs, true, true, true, 40 * MIN);
+        assert_eq!(fired, Fired::default());
+        // Se descartó, no se encoló: al salir de la inhibición no hay ráfaga.
+        let fired = reminders.tick(&configs, true, true, false, MIN);
+        assert_eq!(fired, Fired::default());
+    }
+
+    #[test]
+    fn fuera_de_la_franja_no_avisa_ninguno() {
+        let configs = four_configs();
+        let mut reminders = Reminders::default();
+        let fired = reminders.tick(&configs, true, false, false, 40 * MIN);
+        assert_eq!(fired, Fired::default());
+    }
+
+    #[test]
+    fn inactivo_no_acumula_ni_avisa() {
+        let configs = four_configs();
+        let mut reminders = Reminders::default();
+        assert_eq!(
+            reminders.tick(&configs, false, true, false, 40 * MIN),
+            Fired::default()
+        );
+        // Lo inactivo no se sumó: con un minuto activo todavía no toca nada.
+        assert_eq!(
+            reminders.tick(&configs, true, true, false, MIN),
+            Fired::default()
+        );
+    }
+
+    #[test]
+    fn un_tipo_apagado_no_avisa_y_los_demas_siguen() {
+        let mut configs = four_configs();
+        configs.hydration.enabled = false;
+        let mut reminders = Reminders::default();
+        let fired = reminders.tick(&configs, true, true, false, 40 * MIN);
+        assert_eq!(
+            fired,
+            Fired {
+                break_: true,
+                hydration: false,
+                eye_rest: true,
+                posture: true
+            }
+        );
+    }
+
+    #[test]
+    fn las_cuatro_secciones_se_releen_de_vasak_conf() {
+        use crate::store::tests::TempDir;
+        let _env = crate::config::CONFIG_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let temp = TempDir::new("configs-cuatro");
+        let file = temp.0.join("vasak.conf");
+        std::fs::write(
+            &file,
+            r#"{"break_reminders":{"enabled":true,"every_minutes":11},
+                "hydration_reminders":{"enabled":true,"every_minutes":22},
+                "eye_rest_reminders":{"enabled":true,"every_minutes":33},
+                "posture_reminders":{"enabled":true,"every_minutes":44}}"#,
+        )
+        .expect("se escribe la configuración");
+
+        std::env::set_var("VASAK_CONFIG_PATH", &file);
+        let leidas = Configs::read();
+        std::env::set_var("VASAK_CONFIG_PATH", temp.0.join("no-existe.conf"));
+        let ausentes = Configs::read();
+        std::env::remove_var("VASAK_CONFIG_PATH");
+
+        for (config, minutes) in [
+            (&leidas.break_, 11),
+            (&leidas.hydration, 22),
+            (&leidas.eye_rest, 33),
+            (&leidas.posture, 44),
+        ] {
+            assert!(config.enabled);
+            assert_eq!(config.every, minutes * MIN);
+        }
+        for config in [
+            &ausentes.break_,
+            &ausentes.hydration,
+            &ausentes.eye_rest,
+            &ausentes.posture,
+        ] {
+            assert!(!config.enabled);
+        }
+        assert_eq!(ausentes.break_.every, 50 * MIN);
+        assert_eq!(ausentes.hydration.every, 30 * MIN);
+        assert_eq!(ausentes.eye_rest.every, 20 * MIN);
+        assert_eq!(ausentes.posture.every, 30 * MIN);
     }
 }
