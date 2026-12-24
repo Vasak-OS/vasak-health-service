@@ -47,6 +47,13 @@ pub struct Recorder {
     /// del registro de tiempo porque los recordatorios son su propio opt-in.
     locked: AtomicBool,
     idle: AtomicBool,
+    /// Si hay que callar los recordatorios ahora mismo: no molestar, una
+    /// aplicación a pantalla completa o el modo juego (vasak-health-service#4).
+    /// El escritorio es quien sabe de esos estados —el demonio no mira el
+    /// compositor— y empuja el combinado por D-Bus, igual que empuja el
+    /// bloqueo y la inactividad. No toca el registro de tiempo: callar un aviso
+    /// no es dejar de contar.
+    inhibited: AtomicBool,
     /// Lo toman de punta a punta guardar y borrar: entre que el tracker entrega
     /// lo contado y eso llega al disco, un «Borrar historial» no puede meterse
     /// en el medio.
@@ -64,6 +71,7 @@ impl Recorder {
             enabled: AtomicBool::new(enabled),
             locked: AtomicBool::new(false),
             idle: AtomicBool::new(false),
+            inhibited: AtomicBool::new(false),
             io: Mutex::new(()),
             categories: Categories::new(),
             last_save: Mutex::new(Instant::now()),
@@ -193,6 +201,20 @@ impl Recorder {
     /// tiempo activo.
     pub fn is_active(&self) -> bool {
         !self.locked.load(Ordering::SeqCst) && !self.idle.load(Ordering::SeqCst)
+    }
+
+    /// Prende o apaga la inhibición de los recordatorios en el acto: lo empuja
+    /// el escritorio cuando entra o sale de no molestar, pantalla completa o
+    /// modo juego (vasak-health-service#4).
+    pub fn set_inhibited(&self, inhibited: bool) {
+        self.inhibited.store(inhibited, Ordering::SeqCst);
+    }
+
+    /// Si los recordatorios están inhibidos ahora (no molestar / pantalla
+    /// completa / modo juego). Lo mira el bucle para callar los avisos sin
+    /// dejar de contar el tiempo activo.
+    pub fn is_inhibited(&self) -> bool {
+        self.inhibited.load(Ordering::SeqCst)
     }
 
     /// El informe de `from` a `to` para quien lo consulte: los días con algo, el
@@ -386,5 +408,30 @@ mod tests {
         assert!(!recorder.is_active());
         recorder.on_idle_ended();
         assert!(recorder.is_active());
+    }
+
+    #[test]
+    fn la_inhibicion_arranca_apagada_y_se_prende_y_apaga_en_el_acto() {
+        let recorder = Recorder::new(None, true);
+        assert!(!recorder.is_inhibited());
+        recorder.set_inhibited(true);
+        assert!(recorder.is_inhibited());
+        recorder.set_inhibited(false);
+        assert!(!recorder.is_inhibited());
+    }
+
+    #[test]
+    fn inhibir_no_cambia_si_se_cuenta_el_tiempo_activo() {
+        let temp = TempDir::new("inhibido");
+        let recorder = Recorder::new(Some(Store::new(temp.0.clone())), true);
+        recorder.on_sample(Some("x"), false);
+        assert!(recorder.is_active());
+        recorder.set_inhibited(true);
+        // Callar el aviso no es dejar de contar.
+        assert!(recorder.is_active());
+        assert!(recorder.is_enabled());
+        // Y no tapa el bloqueo: sigue sin contar con la pantalla bloqueada.
+        recorder.on_sample(Some("x"), true);
+        assert!(!recorder.is_active());
     }
 }

@@ -137,38 +137,54 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::select! {
             _ = saver.tick() => recorder.save_finalized(),
             _ = reminder_tick.tick() => {
-                // La hora local y la franja gobiernan los dos tipos por igual. Se
-                // consulta `due()` siempre (acumula y reinicia el contador aunque
-                // estemos fuera de la franja) y recién después se filtra por la
-                // franja: un aviso que cae fuera de hora se descarta, no se corre.
+                // La hora local, la franja y la inhibición gobiernan los cuatro
+                // tipos por igual. Se consulta `due()` siempre (acumula y
+                // reinicia el contador aunque estemos fuera de la franja o
+                // inhibidos) y recién después se filtra con `should_fire`: un
+                // aviso que cae fuera de hora, o bajo no molestar / pantalla
+                // completa / modo juego, se descarta, no se corre.
                 let hour = chrono::Local::now().hour();
                 let window = reminders::read_reminder_window();
                 let in_window = reminders::within_window(hour, &window);
                 let active = recorder.is_active();
+                let inhibited = recorder.is_inhibited();
 
                 let break_config = reminders::read_break_reminders();
-                let break_fires = breaks.due(&break_config, active, REMINDER_STEP) && in_window;
+                let break_fires = reminders::should_fire(
+                    breaks.due(&break_config, active, REMINDER_STEP),
+                    in_window,
+                    inhibited,
+                );
                 if break_fires {
                     reminders::notify_break(&connection).await;
                 }
 
                 let hydration_config = reminders::read_hydration_reminders();
-                let hydration_fires =
-                    hydration.due(&hydration_config, active, REMINDER_STEP) && in_window;
+                let hydration_fires = reminders::should_fire(
+                    hydration.due(&hydration_config, active, REMINDER_STEP),
+                    in_window,
+                    inhibited,
+                );
                 if hydration_fires {
                     reminders::notify_hydration(&connection).await;
                 }
 
                 let eye_rest_config = reminders::read_eye_rest_reminders();
-                let eye_rest_fires =
-                    eye_rest.due(&eye_rest_config, active, REMINDER_STEP) && in_window;
+                let eye_rest_fires = reminders::should_fire(
+                    eye_rest.due(&eye_rest_config, active, REMINDER_STEP),
+                    in_window,
+                    inhibited,
+                );
                 if eye_rest_fires {
                     reminders::notify_eye_rest(&connection).await;
                 }
 
                 let posture_config = reminders::read_posture_reminders();
-                let posture_fires =
-                    posture.due(&posture_config, active, REMINDER_STEP) && in_window;
+                let posture_fires = reminders::should_fire(
+                    posture.due(&posture_config, active, REMINDER_STEP),
+                    in_window,
+                    inhibited,
+                );
                 if posture_fires {
                     reminders::notify_posture(&connection).await;
                 }

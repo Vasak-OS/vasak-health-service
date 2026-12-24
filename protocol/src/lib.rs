@@ -106,6 +106,14 @@ pub trait Health {
     /// cayó la conexión): se deja de contar para no sumar tiempo sin nadie.
     fn idle_monitor_lost(&self) -> zbus::Result<()>;
 
+    /// Prende o apaga la inhibición de los recordatorios: el escritorio lo
+    /// empuja cuando entra o sale de no molestar, de una aplicación a pantalla
+    /// completa o del modo juego (combina los tres en uno). Inhibidos, no se
+    /// muestra ningún aviso de pausa, hidratación, descanso visual ni postura,
+    /// pero el tiempo se sigue contando. El demonio no mira el compositor: estos
+    /// estados los conoce el escritorio, como el bloqueo y la inactividad.
+    fn set_inhibited(&self, inhibited: bool) -> zbus::Result<()>;
+
     /// Guarda todo lo contado sin esperar la ventana de descuento: antes de
     /// cerrar la sesión o apagar.
     fn flush(&self) -> zbus::Result<()>;

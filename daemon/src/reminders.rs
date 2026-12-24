@@ -6,11 +6,13 @@
 //! Una franja horaria opcional (`reminders_window`) limita los dos tipos a un
 //! rango de horas locales.
 //!
-//! De los tres follow-ups del v1 ya están hechos dos: distinguir agua de pausa
-//! y la franja horaria. Queda el tercero, fuera de alcance acá: respetar «no
-//! molestar» / pantalla completa / modo juego, que necesita que el escritorio le
-//! empuje esos estados (hoy sólo empuja la aplicación enfocada, el bloqueo y la
-//! inactividad).
+//! Los tres follow-ups del v1 ya están los tres: distinguir agua de pausa, la
+//! franja horaria y respetar «no molestar» / pantalla completa / modo juego. De
+//! este último, la mitad del demonio está acá —[`should_fire`] calla los cuatro
+//! avisos cuando el escritorio empuja la inhibición por `SetInhibited`—; la otra
+//! mitad es que el escritorio combine esos tres estados y los empuje, igual que
+//! ya empuja la aplicación enfocada, el bloqueo y la inactividad (queda del lado
+//! del escritorio, su propio issue).
 //!
 //! El aviso lo manda el propio demonio por `org.freedesktop.Notifications`: es
 //! una llamada de D-Bus, sin ventana, así que no rompe que el servicio no dibuje
@@ -180,6 +182,19 @@ pub fn within_window(hour: u32, window: &Window) -> bool {
     } else {
         hour >= from_hour || hour < to_hour
     }
+}
+
+/// Si un recordatorio se muestra en esta vuelta: tiene que haber llegado a su
+/// intervalo (`due`), caer dentro de la franja horaria (`in_window`) y no estar
+/// inhibido (`inhibited`: no molestar, pantalla completa o modo juego,
+/// vasak-health-service#4). Vale igual para los cuatro tipos. Pura: separa la
+/// decisión de mostrar del acumulado y del envío por D-Bus, para fijarla en una
+/// prueba sin reloj ni bus. Un aviso que cae fuera de la franja o bajo
+/// inhibición se descarta, no se encola: el contador ya se reinició en `due`,
+/// así que al volver la franja —o al salir de la inhibición— no se dispara una
+/// ráfaga de avisos atrasados.
+pub fn should_fire(due: bool, in_window: bool, inhibited: bool) -> bool {
+    due && in_window && !inhibited
 }
 
 /// Acumula tiempo activo de pantalla y dice cuándo toca avisar.
@@ -735,6 +750,29 @@ mod tests {
         for h in 0..24 {
             assert!(within_window(h, &franja(0, 24)), "{h}");
             assert!(within_window(h, &Window::default()), "{h}");
+        }
+    }
+
+    #[test]
+    fn la_inhibicion_calla_el_aviso_aunque_toque_y_este_en_franja() {
+        // La prueba clave de vasak-health-service#4: llegó al intervalo y cae en
+        // la franja, pero no molestar / pantalla completa / juego lo apaga.
+        assert!(should_fire(true, true, false));
+        assert!(!should_fire(true, true, true));
+    }
+
+    #[test]
+    fn fuera_de_la_franja_el_aviso_no_se_muestra() {
+        assert!(!should_fire(true, false, false));
+        assert!(!should_fire(true, false, true));
+    }
+
+    #[test]
+    fn sin_llegar_al_intervalo_nunca_se_muestra_nada() {
+        for in_window in [false, true] {
+            for inhibited in [false, true] {
+                assert!(!should_fire(false, in_window, inhibited));
+            }
         }
     }
 }
